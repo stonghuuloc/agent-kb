@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { acquireLock, getDoc, releaseLock, renewLock, upsertDoc } from "./store.js";
-import { SOURCE_TYPE, TRANSCRIPT_TYPES, configDirs, cwdOfResume, readDelta } from "./adapters/claude-code.js";
+import { SOURCE_TYPE, TRANSCRIPT_TYPES, configDirs, cwdOfResume, isInternalPrompt, readDelta } from "./adapters/claude-code.js";
 import { backfillTier0 } from "./backfill.js";
 import { allTranscripts, desktopDir, enabledSources } from "./adapters/claude-desktop.js";
 import { NOTHING, summaryInput } from "./summarize.js";
@@ -291,6 +291,11 @@ export async function summarizeIdle(db, transcripts, summarize, opts = {}) {
         if (counts.slices >= limit || (meter && meter.left() <= 0)) break run;
         try {
           const delta = readDelta(file, offset, MAX_SLICE_CHARS, minChars);
+          if (offset === 0 && isInternalPrompt(delta.turns.find((t) => t.role === "user")?.text)) {
+            counts.automated++;
+            if (summarize) guarded(file, offset, chunks, () => setCursor.run(file, st.size, chunks, 0, 0, st.ino));
+            break;
+          }
           const chars = delta.turns.reduce((n, t) => n + t.text.length, 0);
           const finished = now - st.mtimeMs >= finalMs;
           if (delta.end === offset || (chars < minChars && (strictMin || !finished))) {

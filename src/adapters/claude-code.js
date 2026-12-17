@@ -170,6 +170,10 @@ export function readDelta(file, start = 0, maxChars = Infinity, minChars = 0, st
   return { end: pos, turns, lastActivity };
 }
 
+/** First prompts of sessions agent-kb itself spawns (summarizer calls) or a host re-seeds with replayed history: never indexed. */
+const INTERNAL_PROMPT = /^(?:<conversation_history>\s*)?(You are building a long-term knowledge base from a Claude Code session transcript|The conversation so far, each turn of it answered already\.|Reply with the single word OK\s*$)/;
+export const isInternalPrompt = (text) => INTERNAL_PROMPT.test(String(text ?? "").trimStart());
+
 /** Non-empty string, else null: fields of the wrong type are ignored. */
 const str = (v) => (typeof v === "string" && v ? v : null);
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { upsertDoc } from "./store.js";
 import { redact } from "./redact.js";
-import { SOURCE_TYPE, readSession, resumeCmd } from "./adapters/claude-code.js";
+import { SOURCE_TYPE, isInternalPrompt, readSession, resumeCmd } from "./adapters/claude-code.js";
 import { clip } from "./text.js";
 
 export const MAX_CHARS = 32_000;
@@ -38,7 +38,8 @@ export async function backfillTier0(db, transcripts) {
         continue;
       }
       const s = await readSession(file);
-      if (s.prompts.length) {
+      if (isInternalPrompt(s.prompts[0])) counts.empty++;
+      else if (s.prompts.length) {
         upsertDoc(db, {
           source_path: file,
           source_type: sourceType,

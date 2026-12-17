@@ -258,3 +258,23 @@ test("a config dir whose projects folder links to another's is listed once, unde
   // Assert
   assert.deepEqual(files, [path.join(real, "projects", "-w", "s1.jsonl")]);
 });
+
+test("sessions agent-kb spawns or a host re-seeds with replayed history are not indexed", async () => {
+  // Arrange
+  const cfg = tmp();
+  const prompts = [
+    "You are building a long-term knowledge base from a Claude Code session transcript. Keep facts.",
+    "<conversation_history>\nThe conversation so far, each turn of it answered already. Images and files in it were sent earlier.",
+    "Reply with the single word OK",
+  ];
+  prompts.forEach((p, i) => writeSession(cfg, `internal-${i}`, [user(p)]));
+  writeSession(cfg, "real", [user("fix the flaky login test")]);
+  const db = openStore(path.join(tmp(), "kb.sqlite"));
+
+  // Act
+  const counts = await backfillTier0(db, listTranscripts([cfg]));
+
+  // Assert
+  assert.deepEqual(counts, { indexed: 1, unchanged: 0, empty: 3, failed: 0 });
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM documents").get().n, 1);
+});
