@@ -1,11 +1,18 @@
 name: Release
 
+# A pushed v* tag releases that tag. A push to main releases the version in package.json
+# when no release for it exists yet, so merging a version bump cuts the release.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -20,9 +27,33 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - name: Tag matches package, plugin and mcpb versions
+      - name: Resolve the tag to release
+        id: v
         env:
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then tag="$REF_NAME"; else tag="v$(node -p 'require("./package.json").version')"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" != tag ]; then
+            if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+              if [ "$draft" = true ]; then echo "draft release $tag exists: publish or delete it" >&2; exit 1; fi
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "release $tag already exists: nothing to do"
+            else
+              refs=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" "refs/tags/$tag^{}")
+              at=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ && NF {r=$1} END {print (p ? p : r)}')
+              if [ -n "$at" ] && [ "$at" != "$GITHUB_SHA" ]; then
+                echo "tag $tag already points at $at, not $GITHUB_SHA: publish it from that tag or retag" >&2
+                exit 1
+              fi
+            fi
+          fi
+      - name: Tag matches package, plugin and mcpb versions
+        if: steps.v.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
           node -e '
             const fs = require("fs");
@@ -32,12 +63,36 @@ jobs:
             const bad = Object.entries(got).filter(([, x]) => x !== want);
             if (bad.length) { console.error(`tag ${process.env.TAG} != ${JSON.stringify(Object.fromEntries(bad))}`); process.exit(1); }
           '
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: node scripts/smoke-launch.mjs
-      - run: npm run pack:mcpb
+      - if: steps.v.outputs.skip != 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.v.outputs.skip != 'true'
+        run: npm test
+      - if: steps.v.outputs.skip != 'true'
+        run: node scripts/smoke-launch.mjs
+      - if: steps.v.outputs.skip != 'true'
+        run: npm run pack:mcpb
       - name: Publish the release with the .mcpb
+        if: steps.v.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes --verify-tag
+          TAG: ${{ steps.v.outputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" != tag ]; then
+            # Reserve the tag at the built commit; if it exists by now, it must be that commit.
+            if ! gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null 2>&1; then
+              refs=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+              at=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ && NF {r=$1} END {print (p ? p : r)}')
+              if [ "$at" != "$GITHUB_SHA" ]; then
+                echo "tag $TAG is at '${at:-nothing}', not $GITHUB_SHA: refusing to publish" >&2
+                exit 1
+              fi
+            fi
+          fi
+          if ! gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes --verify-tag; then
+            if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+              echo "release $TAG was published by a concurrent run: nothing to do"
+            else
+              exit 1
+            fi
+          fi
