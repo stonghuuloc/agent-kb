@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -36,9 +36,18 @@ jobs:
         run: |
           if [ "$REF_TYPE" = tag ]; then tag="$REF_NAME"; else tag="v$(node -p 'require("./package.json").version')"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          if [ "$REF_TYPE" != tag ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "release $tag already exists: nothing to do"
+          if [ "$REF_TYPE" != tag ]; then
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "release $tag already exists: nothing to do"
+            else
+              refs=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$tag" "refs/tags/$tag^{}")
+              at=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ && NF {r=$1} END {print (p ? p : r)}')
+              if [ -n "$at" ] && [ "$at" != "$GITHUB_SHA" ]; then
+                echo "tag $tag already points at $at, not $GITHUB_SHA: publish it from that tag or retag" >&2
+                exit 1
+              fi
+            fi
           fi
       - name: Tag matches package, plugin and mcpb versions
         if: steps.v.outputs.skip != 'true'
