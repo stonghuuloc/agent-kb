@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openStore, getDoc, acquireLock } from "../src/store.js";
-import { listTranscripts, readDelta } from "../src/adapters/claude-code.js";
+import { listTranscripts, readDelta, readFirstPrompt } from "../src/adapters/claude-code.js";
 import { backfillTier0 } from "../src/backfill.js";
 import { deliverPending, fileStat, queuePending, markGone, sharesMarker, summarizeIdle, sweepOnce, sweepSince } from "../src/sweep.js";
 import { search } from "../src/search.js";
@@ -873,4 +873,32 @@ test("an internal session stays skipped after the host appends turns to it", asy
   assert.equal(first.summarized, 0);
   assert.equal(second.summarized, 0);
   assert.equal(second.automated, 1);
+});
+
+test("an internal session whose first prompt exceeds the head block stays skipped", async () => {
+  // Arrange
+  const cfg = tmp();
+  const big = "y".repeat(300_000);
+  session(cfg, "big", [user(`The conversation so far, each turn of it answered already. ${big}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(r.summarized, 0);
+  assert.equal(r.automated, 1);
+});
+
+test("readFirstPrompt returns null for a path it cannot read instead of throwing", () => {
+  // Arrange
+  const dir = tmp();
+
+  // Act
+  const prompt = readFirstPrompt(dir);
+
+  // Assert
+  assert.equal(prompt, null);
 });

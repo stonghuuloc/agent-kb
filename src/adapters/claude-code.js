@@ -202,10 +202,11 @@ export async function readSession(file) {
   return s;
 }
 
-const HEAD_BYTES = 262144;
+const HEAD_BLOCK = 262144;
+const HEAD_MAX = 16 * 1024 * 1024;
 
-/** The session's first prompt, read from the head of the file only; null when none lies in the first HEAD_BYTES. */
-export function readFirstPrompt(file, maxBytes = HEAD_BYTES) {
+/** The session's first prompt, read block by block from the file head; null when none lies in the first HEAD_MAX bytes or the file cannot be read. */
+export function readFirstPrompt(file, maxBytes = HEAD_MAX) {
   let fd;
   try {
     fd = fs.openSync(file, "r");
@@ -213,22 +214,32 @@ export function readFirstPrompt(file, maxBytes = HEAD_BYTES) {
     return null; // unreadable: the caller's own read reports it
   }
   try {
-    const buf = Buffer.alloc(maxBytes);
-    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
-    const lines = buf.subarray(0, n).toString("utf8").split("\n");
-    if (n === maxBytes) lines.pop(); // the cut line is incomplete
-    for (const line of lines) {
-      if (!line) continue;
-      let rec;
+    const block = Buffer.alloc(HEAD_BLOCK);
+    const promptOf = (line) => {
       try {
-        rec = JSON.parse(line);
+        const rec = JSON.parse(line);
+        return rec && typeof rec === "object" ? promptText(rec) : null;
       } catch {
-        continue;
+        return null; // a line being written right now
       }
-      const p = rec && typeof rec === "object" ? promptText(rec) : null;
-      if (p) return p;
+    };
+    let pending = Buffer.alloc(0);
+    for (let pos = 0; pos < maxBytes; ) {
+      const n = fs.readSync(fd, block, 0, Math.min(HEAD_BLOCK, maxBytes - pos), pos);
+      if (n === 0) break;
+      pos += n;
+      pending = Buffer.concat([pending, block.subarray(0, n)]);
+      let nl;
+      while ((nl = pending.indexOf(10)) >= 0) {
+        const line = pending.subarray(0, nl).toString("utf8");
+        pending = pending.subarray(nl + 1);
+        const p = line ? promptOf(line) : null;
+        if (p) return p;
+      }
     }
-    return null;
+    return pending.length ? promptOf(pending.toString("utf8")) : null;
+  } catch {
+    return null; // a failed read: the delta read reports it through the per-file failure path
   } finally {
     fs.closeSync(fd);
   }
