@@ -202,6 +202,38 @@ export async function readSession(file) {
   return s;
 }
 
+const HEAD_BYTES = 262144;
+
+/** The session's first prompt, read from the head of the file only; null when none lies in the first HEAD_BYTES. */
+export function readFirstPrompt(file, maxBytes = HEAD_BYTES) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+  } catch {
+    return null; // unreadable: the caller's own read reports it
+  }
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
+    const lines = buf.subarray(0, n).toString("utf8").split("\n");
+    if (n === maxBytes) lines.pop(); // the cut line is incomplete
+    for (const line of lines) {
+      if (!line) continue;
+      let rec;
+      try {
+        rec = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const p = rec && typeof rec === "object" ? promptText(rec) : null;
+      if (p) return p;
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 
 /** The cwd a `resumeCmd` changes into; null without one. */

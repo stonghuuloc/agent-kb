@@ -854,3 +854,23 @@ test("an untagged daily line counts as this session only when no other known tra
   assert.equal(alone, false, "only this transcript has the marker");
   assert.equal(shared, true, "another transcript has it too");
 });
+
+test("an internal session stays skipped after the host appends turns to it", async () => {
+  // Arrange
+  const cfg = tmp();
+  const file = session(cfg, "internal", [user(`The conversation so far, each turn of it answered already. ${pad}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const first = await summarizeIdle(db, listTranscripts([cfg]), s);
+  fs.appendFileSync(file, line(user(`a later turn ${pad}`, "2026-11-03T10:00:00Z")));
+  age(file, 2 * HOUR);
+  const second = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(first.summarized, 0);
+  assert.equal(second.summarized, 0);
+  assert.equal(second.automated, 1);
+});
