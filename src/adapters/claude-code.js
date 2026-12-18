@@ -204,42 +204,61 @@ export async function readSession(file) {
 
 const HEAD_BLOCK = 262144;
 const HEAD_MAX = 16 * 1024 * 1024;
+const LINE_PREFIX = 65536;
 
-/** The session's first prompt, read block by block from the file head; null when none lies in the first HEAD_MAX bytes or the file cannot be read. */
+/** A user record cut off after LINE_PREFIX bytes: its content's opening text, enough to tell an internal prompt. */
+function promptOfPrefix(prefix) {
+  if (!/"type":\s*"user"/.test(prefix)) return null;
+  const m = /"(?:content|text)":\s*"((?:[^"\\]|\\.)*)/.exec(prefix);
+  return m ? m[1].replace(/\\n/g, "\n") : null;
+}
+
+/**
+ * The session's first prompt, read block by block from the file head. A line longer than LINE_PREFIX is judged
+ * from its first LINE_PREFIX bytes and never buffered whole. Null when no prompt lies in the first HEAD_MAX
+ * bytes. Read and close errors throw, so the caller's per-file error boundary reports them.
+ */
 export function readFirstPrompt(file, maxBytes = HEAD_MAX) {
-  let fd;
+  const fd = fs.openSync(file, "r");
   try {
-    fd = fs.openSync(file, "r");
-  } catch {
-    return null; // unreadable: the caller's own read reports it
-  }
-  try {
-    const block = Buffer.alloc(HEAD_BLOCK);
-    const promptOf = (line) => {
+    const promptOfLine = (buf) => {
       try {
-        const rec = JSON.parse(line);
+        const rec = JSON.parse(buf.toString("utf8"));
         return rec && typeof rec === "object" ? promptText(rec) : null;
       } catch {
         return null; // a line being written right now
       }
     };
-    let pending = Buffer.alloc(0);
+    const block = Buffer.alloc(HEAD_BLOCK);
+    let head = Buffer.alloc(0);
+    let skipping = false; // inside a long line that is not a user record
     for (let pos = 0; pos < maxBytes; ) {
       const n = fs.readSync(fd, block, 0, Math.min(HEAD_BLOCK, maxBytes - pos), pos);
       if (n === 0) break;
       pos += n;
-      pending = Buffer.concat([pending, block.subarray(0, n)]);
-      let nl;
-      while ((nl = pending.indexOf(10)) >= 0) {
-        const line = pending.subarray(0, nl).toString("utf8");
-        pending = pending.subarray(nl + 1);
-        const p = line ? promptOf(line) : null;
-        if (p) return p;
+      for (let from = 0; from < n; ) {
+        const nl = block.subarray(0, n).indexOf(10, from);
+        const end = nl < 0 ? n : nl;
+        if (!skipping) {
+          const room = LINE_PREFIX - head.length;
+          head = Buffer.concat([head, block.subarray(from, Math.min(end, from + room))]);
+          if (end - from > room) {
+            const p = promptOfPrefix(head.toString("utf8"));
+            if (p) return p;
+            skipping = true;
+          }
+        }
+        if (nl < 0) break;
+        if (!skipping) {
+          const p = head.length ? promptOfLine(head) : null;
+          if (p) return p;
+        }
+        head = Buffer.alloc(0);
+        skipping = false;
+        from = nl + 1;
       }
     }
-    return pending.length ? promptOf(pending.toString("utf8")) : null;
-  } catch {
-    return null; // a failed read: the delta read reports it through the per-file failure path
+    return skipping || !head.length ? null : promptOfLine(head);
   } finally {
     fs.closeSync(fd);
   }

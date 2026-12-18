@@ -892,13 +892,59 @@ test("an internal session whose first prompt exceeds the head block stays skippe
   assert.equal(r.automated, 1);
 });
 
-test("readFirstPrompt returns null for a path it cannot read instead of throwing", () => {
+test("an internal session whose first prompt exceeds the 16 MiB head cap stays skipped", async () => {
+  // Arrange
+  const cfg = tmp();
+  const huge = "z".repeat(17 * 1024 * 1024);
+  session(cfg, "huge", [user(`The conversation so far, each turn of it answered already. ${huge}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(r.automated, 1);
+});
+
+test("a long ordinary first prompt is still summarized", async () => {
+  // Arrange
+  const cfg = tmp();
+  session(cfg, "long", [user(`fix the login flow ${"w".repeat(200_000)}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(r.automated ?? 0, 0);
+  assert.ok(s.calls.length >= 1);
+});
+
+test("readFirstPrompt throws on a path it cannot read, so the sweep reports it per file", () => {
   // Arrange
   const dir = tmp();
 
+  // Act + Assert
+  assert.throws(() => readFirstPrompt(dir));
+});
+
+test("a failed head read counts as one failed file and does not reject the sweep", async () => {
+  // Arrange
+  const cfg = tmp();
+  const good = session(cfg, "good", [user(`fix login ${pad}`), agent("done")]);
+  const bad = path.join(path.dirname(good), "bad.jsonl");
+  fs.mkdirSync(bad);
+  age(bad, 2 * HOUR);
+  const db = openStore(":memory:");
+  const s = fake();
+
   // Act
-  const prompt = readFirstPrompt(dir);
+  const r = await summarizeIdle(db, [{ file: bad, configDir: cfg }, { file: good, configDir: cfg }], s);
 
   // Assert
-  assert.equal(prompt, null);
+  assert.equal(r.failed, 1);
+  assert.equal(r.summarized, 1);
 });
