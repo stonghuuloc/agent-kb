@@ -170,6 +170,10 @@ export function readDelta(file, start = 0, maxChars = Infinity, minChars = 0, st
   return { end: pos, turns, lastActivity };
 }
 
+/** First prompts of sessions agent-kb itself spawns (summarizer calls) or a host re-seeds with replayed history: never indexed. */
+const INTERNAL_PROMPT = /^(?:<conversation_history>\s*)?(You are building a long-term knowledge base from a Claude Code session transcript|The conversation so far, each turn of it answered already\.|Reply with the single word OK\s*$)/;
+export const isInternalPrompt = (text) => INTERNAL_PROMPT.test(String(text ?? "").trimStart());
+
 /** Non-empty string, else null: fields of the wrong type are ignored. */
 const str = (v) => (typeof v === "string" && v ? v : null);
 
@@ -196,6 +200,68 @@ export async function readSession(file) {
   }
   s.sessionId ??= path.basename(file, ".jsonl");
   return s;
+}
+
+const HEAD_BLOCK = 262144;
+const HEAD_MAX = 16 * 1024 * 1024;
+const LINE_PREFIX = 65536;
+
+/** A user record cut off after LINE_PREFIX bytes: its content's opening text, enough to tell an internal prompt. */
+function promptOfPrefix(prefix) {
+  if (!/"type":\s*"user"/.test(prefix)) return null;
+  const m = /"(?:content|text)":\s*"((?:[^"\\]|\\.)*)/.exec(prefix);
+  return m ? m[1].replace(/\\n/g, "\n") : null;
+}
+
+/**
+ * The session's first prompt, read block by block from the file head. A line longer than LINE_PREFIX is judged
+ * from its first LINE_PREFIX bytes and never buffered whole. Null when no prompt lies in the first HEAD_MAX
+ * bytes. Read and close errors throw, so the caller's per-file error boundary reports them.
+ */
+export function readFirstPrompt(file, maxBytes = HEAD_MAX) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const promptOfLine = (buf) => {
+      try {
+        const rec = JSON.parse(buf.toString("utf8"));
+        return rec && typeof rec === "object" ? promptText(rec) : null;
+      } catch {
+        return null; // a line being written right now
+      }
+    };
+    const block = Buffer.alloc(HEAD_BLOCK);
+    let head = Buffer.alloc(0);
+    let skipping = false; // inside a long line that is not a user record
+    for (let pos = 0; pos < maxBytes; ) {
+      const n = fs.readSync(fd, block, 0, Math.min(HEAD_BLOCK, maxBytes - pos), pos);
+      if (n === 0) break;
+      pos += n;
+      for (let from = 0; from < n; ) {
+        const nl = block.subarray(0, n).indexOf(10, from);
+        const end = nl < 0 ? n : nl;
+        if (!skipping) {
+          const room = LINE_PREFIX - head.length;
+          head = Buffer.concat([head, block.subarray(from, Math.min(end, from + room))]);
+          if (end - from > room) {
+            const p = promptOfPrefix(head.toString("utf8"));
+            if (p) return p;
+            skipping = true;
+          }
+        }
+        if (nl < 0) break;
+        if (!skipping) {
+          const p = head.length ? promptOfLine(head) : null;
+          if (p) return p;
+        }
+        head = Buffer.alloc(0);
+        skipping = false;
+        from = nl + 1;
+      }
+    }
+    return skipping || !head.length ? null : promptOfLine(head);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 export const shellQuote = (s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);

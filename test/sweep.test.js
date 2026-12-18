@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openStore, getDoc, acquireLock } from "../src/store.js";
-import { listTranscripts, readDelta } from "../src/adapters/claude-code.js";
+import { listTranscripts, readDelta, readFirstPrompt } from "../src/adapters/claude-code.js";
 import { backfillTier0 } from "../src/backfill.js";
 import { deliverPending, fileStat, queuePending, markGone, sharesMarker, summarizeIdle, sweepOnce, sweepSince } from "../src/sweep.js";
 import { search } from "../src/search.js";
@@ -853,4 +853,98 @@ test("an untagged daily line counts as this session only when no other known tra
   // Assert
   assert.equal(alone, false, "only this transcript has the marker");
   assert.equal(shared, true, "another transcript has it too");
+});
+
+test("an internal session stays skipped after the host appends turns to it", async () => {
+  // Arrange
+  const cfg = tmp();
+  const file = session(cfg, "internal", [user(`The conversation so far, each turn of it answered already. ${pad}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const first = await summarizeIdle(db, listTranscripts([cfg]), s);
+  fs.appendFileSync(file, line(user(`a later turn ${pad}`, "2026-11-03T10:00:00Z")));
+  age(file, 2 * HOUR);
+  const second = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(first.summarized, 0);
+  assert.equal(second.summarized, 0);
+  assert.equal(second.automated, 1);
+});
+
+test("an internal session whose first prompt exceeds the head block stays skipped", async () => {
+  // Arrange
+  const cfg = tmp();
+  const big = "y".repeat(300_000);
+  session(cfg, "big", [user(`The conversation so far, each turn of it answered already. ${big}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(r.summarized, 0);
+  assert.equal(r.automated, 1);
+});
+
+test("an internal session whose first prompt exceeds the 16 MiB head cap stays skipped", async () => {
+  // Arrange
+  const cfg = tmp();
+  const huge = "z".repeat(17 * 1024 * 1024);
+  session(cfg, "huge", [user(`The conversation so far, each turn of it answered already. ${huge}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(s.calls.length, 0);
+  assert.equal(r.automated, 1);
+});
+
+test("a long ordinary first prompt is still summarized", async () => {
+  // Arrange
+  const cfg = tmp();
+  session(cfg, "long", [user(`fix the login flow ${"w".repeat(200_000)}`)]);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, listTranscripts([cfg]), s);
+
+  // Assert
+  assert.equal(r.automated ?? 0, 0);
+  assert.ok(s.calls.length >= 1);
+});
+
+test("readFirstPrompt throws on a path it cannot read, so the sweep reports it per file", () => {
+  // Arrange
+  const dir = tmp();
+
+  // Act + Assert
+  assert.throws(() => readFirstPrompt(dir));
+});
+
+test("a failed head read counts as one failed file and does not reject the sweep", { skip: process.platform === "win32" }, async () => { // a Windows directory stats as size 0 and never reaches the read
+  // Arrange
+  const cfg = tmp();
+  const good = session(cfg, "good", [user(`fix login ${pad}`), agent("done")]);
+  const bad = path.join(path.dirname(good), "bad.jsonl");
+  fs.mkdirSync(bad);
+  age(bad, 2 * HOUR);
+  const db = openStore(":memory:");
+  const s = fake();
+
+  // Act
+  const r = await summarizeIdle(db, [{ file: bad, configDir: cfg }, { file: good, configDir: cfg }], s);
+
+  // Assert
+  assert.equal(r.failed, 1);
+  assert.equal(r.summarized, 1);
 });

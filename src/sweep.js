@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { acquireLock, getDoc, releaseLock, renewLock, upsertDoc } from "./store.js";
-import { SOURCE_TYPE, TRANSCRIPT_TYPES, configDirs, cwdOfResume, readDelta } from "./adapters/claude-code.js";
+import { SOURCE_TYPE, TRANSCRIPT_TYPES, configDirs, cwdOfResume, isInternalPrompt, readDelta, readFirstPrompt } from "./adapters/claude-code.js";
 import { backfillTier0 } from "./backfill.js";
 import { allTranscripts, desktopDir, enabledSources } from "./adapters/claude-desktop.js";
 import { NOTHING, summaryInput } from "./summarize.js";
@@ -286,10 +286,20 @@ export async function summarizeIdle(db, transcripts, summarize, opts = {}) {
         continue;
       }
       let { offset, chunks, failures } = cur;
+      let headChecked = false;
       while (offset < st.size) {
         // the day's ceiling is read and booked here, under the summarize lock: runs cannot both take the last slot
         if (counts.slices >= limit || (meter && meter.left() <= 0)) break run;
         try {
+          // judged on the file's first prompt, not the delta: turns appended to a skipped session stay skipped
+          if (!headChecked) {
+            headChecked = true;
+            if (isInternalPrompt(readFirstPrompt(file))) {
+              counts.automated++;
+              if (summarize) guarded(file, offset, chunks, () => setCursor.run(file, st.size, chunks, 0, 0, st.ino));
+              break;
+            }
+          }
           const delta = readDelta(file, offset, MAX_SLICE_CHARS, minChars);
           const chars = delta.turns.reduce((n, t) => n + t.text.length, 0);
           const finished = now - st.mtimeMs >= finalMs;
