@@ -37,7 +37,8 @@ jobs:
           if [ "$REF_TYPE" = tag ]; then tag="$REF_NAME"; else tag="v$(node -p 'require("./package.json").version')"; fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$REF_TYPE" != tag ]; then
-            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+              if [ "$draft" = true ]; then echo "draft release $tag exists: publish or delete it" >&2; exit 1; fi
               echo "skip=true" >> "$GITHUB_OUTPUT"
               echo "release $tag already exists: nothing to do"
             else
@@ -77,5 +78,21 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ "$REF_TYPE" = tag ]; then where="--verify-tag"; else where="--target $GITHUB_SHA"; fi
-          gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes $where
+          if [ "$REF_TYPE" != tag ]; then
+            # Reserve the tag at the built commit; if it exists by now, it must be that commit.
+            if ! gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null 2>&1; then
+              refs=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+              at=$(printf '%s\n' "$refs" | awk '/\^\{\}$/ {p=$1} !/\^\{\}$/ && NF {r=$1} END {print (p ? p : r)}')
+              if [ "$at" != "$GITHUB_SHA" ]; then
+                echo "tag $TAG is at '${at:-nothing}', not $GITHUB_SHA: refusing to publish" >&2
+                exit 1
+              fi
+            fi
+          fi
+          if ! gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes --verify-tag; then
+            if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+              echo "release $TAG was published by a concurrent run: nothing to do"
+            else
+              exit 1
+            fi
+          fi
