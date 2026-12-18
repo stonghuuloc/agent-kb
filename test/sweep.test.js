@@ -931,7 +931,7 @@ test("readFirstPrompt throws on a path it cannot read, so the sweep reports it p
   assert.throws(() => readFirstPrompt(dir));
 });
 
-test("a failed head read counts as one failed file and does not reject the sweep", async () => {
+test("a failed head read counts as one failed file and does not reject the sweep", { skip: process.platform === "win32" }, async () => { // a Windows directory stats as size 0 and never reaches the read
   // Arrange
   const cfg = tmp();
   const good = session(cfg, "good", [user(`fix login ${pad}`), agent("done")]);
