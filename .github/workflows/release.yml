@@ -1,11 +1,18 @@
 name: Release
 
+# A pushed v* tag releases that tag. A push to main releases the version in package.json
+# when no release for it exists yet, so merging a version bump cuts the release.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -20,9 +27,23 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - name: Tag matches package, plugin and mcpb versions
+      - name: Resolve the tag to release
+        id: v
         env:
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then tag="$REF_NAME"; else tag="v$(node -p 'require("./package.json").version')"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$REF_TYPE" != tag ] && gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "release $tag already exists: nothing to do"
+          fi
+      - name: Tag matches package, plugin and mcpb versions
+        if: steps.v.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
         run: |
           node -e '
             const fs = require("fs");
@@ -32,12 +53,20 @@ jobs:
             const bad = Object.entries(got).filter(([, x]) => x !== want);
             if (bad.length) { console.error(`tag ${process.env.TAG} != ${JSON.stringify(Object.fromEntries(bad))}`); process.exit(1); }
           '
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: node scripts/smoke-launch.mjs
-      - run: npm run pack:mcpb
+      - if: steps.v.outputs.skip != 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.v.outputs.skip != 'true'
+        run: npm test
+      - if: steps.v.outputs.skip != 'true'
+        run: node scripts/smoke-launch.mjs
+      - if: steps.v.outputs.skip != 'true'
+        run: npm run pack:mcpb
       - name: Publish the release with the .mcpb
+        if: steps.v.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes --verify-tag
+          TAG: ${{ steps.v.outputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then where="--verify-tag"; else where="--target $GITHUB_SHA"; fi
+          gh release create "$TAG" dist/agent-kb.mcpb --repo "$GITHUB_REPOSITORY" --title "agent-kb $TAG" --generate-notes $where
