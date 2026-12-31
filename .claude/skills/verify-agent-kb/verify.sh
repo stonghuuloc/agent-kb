@@ -1,7 +1,6 @@
 #!/bin/bash
-# usage: verify.sh [--doctor | --self-test]   (macOS only; see SKILL.md)
 set -u -o pipefail
-trap '' PIPE # a reader that stops early must not cut cleanup short
+trap '' PIPE # SIGPIPE must not stop cleanup
 
 mode=${1:-run}
 case "$mode" in run | --doctor | --self-test) ;; *) echo "usage: verify.sh [--doctor | --self-test]" >&2; exit 2 ;; esac
@@ -27,30 +26,29 @@ tmp=$(cd "$tmp" && pwd -P)
 run_id=${tmp##*/}
 evidence=/tmp/agent-kb-verify-evidence/$run_id
 
-# PIDs under this run's sandbox, whatever their arguments, folder or environment: only its profile lets a
-# process write in $tmp yet not $tmp/nowrite, so every one listed is provably from this run.
+# macOS: children keep the sandbox profile
 leftovers() {
   /usr/bin/python3 -I - "$tmp" <<'PY'
 import ctypes, subprocess, sys
 check = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
 check.restype = ctypes.c_int
-check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]  # the path is the variadic argument
-def writable(pid, path):  # both paths must exist
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int] # variadic path: not in argtypes
+def writable(pid, path):
     return check(pid, b"file-write-data", 0x40000001, ctypes.c_char_p(path.encode())) == 0
 for pid in map(int, subprocess.check_output(["/bin/ps", "-axo", "pid="]).split()):
-    if writable(pid, sys.argv[1]) and not writable(pid, sys.argv[1] + "/nowrite"):
+    if writable(pid, sys.argv[1]) and not writable(pid, sys.argv[1] + "/ownership-marker"):
         print(pid)
 PY
 }
 
-tells="" # set once leftovers() is proven on this machine; until then nothing is listed or stopped
+leftovers_proven=""
 probes=""
 cleanup() {
   code=$?
   trap - EXIT INT TERM
   local left="" try
   [ -n "$probes" ] && kill -9 $probes 2>/dev/null
-  for try in ${tells:+1 2 3 4 5 6}; do
+  for try in ${leftovers_proven:+1 2 3 4 5 6}; do
     left=$(leftovers)
     [ -z "$left" ] && break
     sleep 0.5
@@ -63,7 +61,7 @@ cleanup() {
     left=$(leftovers)
     [ -z "$left" ] && echo "all of them are now stopped" || echo "FAIL still running: $(echo $left)"
     code=1
-  elif [ -n "$tells" ]; then
+  elif [ -n "$leftovers_proven" ]; then
     echo "processes left from this run: none"
   fi
   mkdir -p "$evidence"
@@ -72,7 +70,6 @@ cleanup() {
     name=${d%/evidence}
     cp -R "$d" "$evidence/${name##*/}"
   done
-  # only ever the folder mktemp made above
   case "$tmp" in /private/tmp/verify-agent-kb.*) rm -rf "$tmp" ;; esac
   if [ -e "$tmp" ]; then
     echo "FAIL cleanup: $tmp is still there"
@@ -87,9 +84,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# --- guard: writes only under $tmp, no network, no reads of the home folder beyond this repo and node
 node_prefix=$("$node_bin" -p 'require("path").resolve(process.execPath, "../..")')
-# the sandbox matches real paths, so a rule written through a symlink would do nothing
+# sandbox matches real paths only
 real() {
   "$node_bin" -e '
     const fs = require("fs"), path = require("path");
@@ -100,10 +96,9 @@ real() {
   ' "$1"
 }
 real_data="$HOME/Library/Application Support/agent-kb"
-# $tmp/link proves on every run that a deny given through a symlink works
-mkdir "$tmp/denied" && ln -s "$tmp/denied" "$tmp/link"
-: >"$tmp/nowrite" # the one file in $tmp the run may not write: how leftovers() knows its own
-denied=("$tmp/link" "$real_data" "$HOME/.claude")
+mkdir "$tmp/symlink-target" && ln -s "$tmp/symlink-target" "$tmp/symlinked-deny"
+: >"$tmp/ownership-marker"
+denied=("$tmp/symlinked-deny" "$real_data" "$HOME/.claude")
 for p in "${AGENT_KB_HOME:-}" "${AGENT_KB_VAULT:-}" "${CLAUDE_CONFIG_DIR:-}"; do
   [ -n "$p" ] && denied+=("$p")
 done
@@ -113,19 +108,17 @@ done
   echo '(deny network*)'
   echo '(deny file-write*)'
   echo "(allow file-write* (subpath \"$tmp\") (literal \"/dev/null\") (literal \"/dev/tty\"))"
-  echo "(deny file-write* (literal \"$tmp/nowrite\"))"
+  echo "(deny file-write* (literal \"$tmp/ownership-marker\"))"
   echo "(deny file-read* (subpath \"$(real "$HOME")\"))"
-  # node_modules may be a link to a folder shared between checkouts
   echo "(allow file-read* (subpath \"$repo\") (subpath \"$node_prefix\") (subpath \"$(real "$repo/node_modules")\"))"
   echo '(allow file-read-metadata)'
-  # later rules win: these stay unreadable even if the repo or node sits above them
+  # sandbox: later rules win
   for p in "${denied[@]}"; do
     echo "(deny file-read* (subpath \"$(real "$p")\"))"
   done
 } >"$tmp/guard.sb"
 guard() { /usr/bin/sandbox-exec -f "$tmp/guard.sb" "$@"; }
 
-# Reading $1, through whatever path it was given, must be refused by the sandbox.
 check_denied() {
   local out
   if [ -d "$1" ]; then
@@ -138,7 +131,6 @@ check_denied() {
   case "$out" in *"Operation not permitted"*) ;; *) refuse "unexpected result reading $1" ;; esac
 }
 
-# Fails closed: nothing of agent-kb starts unless every probe behaves.
 check_guard() {
   local outside="/tmp/verify-agent-kb-probe.$run_id" p a b found
   guard /usr/bin/true || refuse "the sandbox does not start (already inside another sandbox?)"
@@ -152,7 +144,6 @@ check_guard() {
   [ -d "$real_data" ] && echo "guard: listing the real data dir is denied"
   echo "guard: write outside the temp folder is denied"
 
-  # the leftover check must see a detached process of this sandbox, and no other
   (cd / && exec /usr/bin/sandbox-exec -f "$tmp/guard.sb" /bin/sleep 20) &
   a=$!
   probes=$a
@@ -165,10 +156,9 @@ check_guard() {
   wait "$a" "$b" 2>/dev/null
   probes=""
   [ "$found" = "$a" ] || refuse "cannot tell this run's processes apart (found: ${found:-none})"
-  tells=1
+  leftovers_proven=1
 }
 
-# Runs the drive against the code in $1, in its own empty home, data and vault under $tmp/$2.
 drive() {
   local src=$1 root=$tmp/$2
   mkdir -p "$root/home" "$root/data" "$root/tmp" "$root/vault" "$root/evidence"
@@ -178,7 +168,6 @@ drive() {
     "$node_bin" --disable-warning=ExperimentalWarning "$skill/drive.mjs" "$src" "$root" 2>&1 | tee "$root/evidence/drive.log"
 }
 
-# A copy of the code under test; with a file, one piece of it is broken (the text must occur exactly once).
 mutant() {
   local dir=$tmp/src-$1 file=$2 from=$3 to=$4 f
   mkdir -p "$dir"
@@ -209,7 +198,6 @@ else
   mutant control "" "" "" || exit 1
   echo "== control: unbroken copy, must pass"
   drive "$tmp/src-control" control || result=1
-  # one broken copy per kind of check: secrets, search, plugin wiring, a second run over the same data
   while IFS='|' read -r name file expect from to; do
     mutant "$name" "$file" "$from" "$to" || exit 1
     echo "== mutant $name: must fail at $expect"
