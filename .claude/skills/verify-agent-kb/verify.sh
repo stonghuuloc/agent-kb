@@ -1,6 +1,7 @@
 #!/bin/bash
 # usage: verify.sh [--doctor | --self-test]   (macOS only; see SKILL.md)
 set -u -o pipefail
+trap '' PIPE # a reader that stops early must not cut cleanup short
 
 mode=${1:-run}
 case "$mode" in run | --doctor | --self-test) ;; *) echo "usage: verify.sh [--doctor | --self-test]" >&2; exit 2 ;; esac
@@ -85,6 +86,7 @@ check_guard() {
   fi
   guard /usr/bin/touch "$tmp/inside" 2>/dev/null || refuse "guard blocked a write inside the temp folder"
   guard /bin/cat "$tmp/denied/canary" >/dev/null 2>&1 && refuse "guard allowed a denied read"
+  guard /bin/ls "$HOME" >/dev/null 2>&1 && refuse "guard allowed listing the home folder"
   if [ -d "$real_data" ]; then
     out=$(guard /bin/ls "$real_data" 2>&1) && refuse "guard allowed listing the real data dir"
     case "$out" in *"Operation not permitted"*) ;; *) refuse "unexpected result listing the real data dir" ;; esac
