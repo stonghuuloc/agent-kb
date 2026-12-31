@@ -129,3 +129,14 @@ test("the .mcpb manifest lists exactly the tools the server registers", async ()
   // Assert
   assert.deepEqual(manifest.tools.map((t) => t.name).sort(), tools.map((t) => t.name).sort());
 });
+
+test("the server reports the version in package.json", async () => {
+  // Arrange
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+
+  // Act
+  const client = await connect(openStore(":memory:"));
+
+  // Assert
+  assert.equal(client.getServerVersion().version, pkg.version);
+});

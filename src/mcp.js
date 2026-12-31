@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import crypto from "node:crypto";
+import { readFileSync } from "node:fs";
 import { getDoc, upsertDoc } from "./store.js";
 import { CHAT } from "./adapters/claude-chat.js";
 import { search } from "./search.js";
@@ -12,9 +13,10 @@ import { graphPath, graphStats, queryGraph } from "./graph.js";
 
 const CHAT_URL = /^https:\/\/claude\.ai\/chat\/[0-9a-f-]{36}$/;
 const text = (t) => ({ content: [{ type: "text", text: t }] });
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 export function createServer(db, { judges = null } = {}) {
-  const server = new McpServer({ name: "agent-kb", version: "0.2.2" });
+  const server = new McpServer({ name: "agent-kb", version });
 
   server.registerTool(
     "kb_query",
