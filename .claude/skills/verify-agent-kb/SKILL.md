@@ -52,8 +52,10 @@ in the transcripts. Quote the `PASS` / `FAIL` lines and the exit code.
 
 ## Cleanup
 
-Automatic, also after a failure or Ctrl-C. Any process still running under the run's sandbox is listed, stopped and
-fails the run, whatever its arguments, folder or environment; only those can be listed, so nothing else is touched.
+Automatic, also after a failure or Ctrl-C. A process left under the run's sandbox is listed, killed and fails the run,
+whatever its arguments, folder or environment. It is recognised by what only that sandbox allows: writing in the run's
+temp folder but not one file in it. Until the run has proven that test on your machine, it stops nothing but its own two
+probes.
 Then the evidence is copied out and the run's own temp folder removed. Evidence stays; delete it by hand when you are
 done. Runs do not share anything, so two can run at once.
 
@@ -63,6 +65,7 @@ done. Runs do not share anything, so two can run at once.
 - `backfill-remote` (network), `prune`, `import`, `import-kb`, `resume` shell integration (`shell-init`), `eval`,
   `pin`, `label`, `dismiss`, `conflicts`.
 - Desktop Code tab titles and Cowork sessions.
+- The server's repeating 15-minute sweep: only its first run is driven.
 - In `hooks/`: the first-start `npm ci`, its lock, and the too-old-Node paths of `launch.cjs` and `run.sh`.
 - The `.mcpb` bundle, `manifest.json`, `.claude-plugin/` and `commands/`.
 - A real Claude Code session, an existing database from an older version, Linux and Windows.

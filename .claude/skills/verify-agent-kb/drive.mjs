@@ -30,6 +30,7 @@ fs.writeFileSync(path.join(plugin, "node_modules", ".agent-kb-ok"), "");
 // secrets are built at run time, so the repo holds nothing that looks like one; `value` is what must never appear
 const SECRETS = [
   ["GitHub token", "ghp_" + "Zq7".repeat(12)],
+  ["second GitHub token", "ghp_" + "Kd4".repeat(12)],
   ["AWS key id", "AKIA" + "Q7RT2MZP".repeat(2)],
   ["assignment", "Vx9!" + "kTm3qLp8", (v) => `DB_PASSWORD=${v}`],
   ["flag", "Hn4" + "wRt8yKs2", (v) => `--password ${v}`],
@@ -191,8 +192,11 @@ const features = {
     assert.match(cli(["get", s1]), /narwhal/);
 
     append(s1, "s1", APP, "also bump the ocelot retry budget");
+    const filler = "lorem ipsum ".repeat(500);
+    const long = session("s8", OTHER, [filler, "the heliotrope decision sits in the middle", filler]);
     cli(["backfill"]);
     assert.ok((await query("ocelot")).includes(s1), "a session that grew is not indexed again");
+    assert.ok((await query("heliotrope")).includes(long), "the middle of a long session is not searchable");
 
     fs.writeFileSync(path.join(CONFIG, "CLAUDE.md"), "# House rules\n\nAlways run the gecko linter.\n");
     cli(["index"]);
@@ -219,7 +223,7 @@ const features = {
     assert.ok(holding(AGENT_KB_HOME, "quokka").length, "the byte scan cannot see the saved note");
     noSecretFiles(AGENT_KB_HOME, "the database files");
     fs.writeFileSync(path.join(evidence, "saved-path.txt"), first + "\n");
-    return `${SECRETS.length} kinds of secret never reach a reply or the database; notes keep their text`;
+    return `${SECRETS.length} fake secrets never reach a reply or the database; notes keep their text`;
   },
 
   async "resume-fork"() {
@@ -241,6 +245,11 @@ const features = {
     noSecret(out, "the handoff");
     assert.match(cli(["fork", "axolotl"]), /axolotl cache warmup/);
 
+    session("s9", OTHER, [`weekly notes ${"and so on ".repeat(60)}one quetzal remark`]);
+    session("s10", OTHER, ["quetzal migration: the quetzal plan"]);
+    cli(["backfill"]);
+    assert.match(await resume("quetzal"), /s10$/, "resume picks a worse match over the best one");
+
     assert.ok(await resume("manatee"), "no resume command before the transcript is deleted");
     fs.rmSync(s4);
     cli(["sweep"]);
@@ -257,6 +266,7 @@ const features = {
     const again = hook("SessionStart", { cwd: APP });
     assert.match(again, /zebrafish/);
     assert.doesNotMatch(again, /agent-kb-setup/, "the setup hint repeats");
+    assert.ok(!hook("SessionStart", { cwd: APP, transcript_path: s1 }).includes(s1), "session start lists the current session");
     assert.equal(hook("SessionStart", { cwd: path.join(work, "empty") }), "", "a folder with no sessions gets context");
     assert.equal(hook("SessionStart", { cwd: APP }, { AGENT_KB_CONTEXT: "off" }), "", "AGENT_KB_CONTEXT=off is ignored");
 
@@ -302,6 +312,9 @@ const features = {
     assert.ok(!fs.existsSync(slow), "sync brought back a note the user deleted");
     assert.match(await query("heron rehearsal"), /pelican\.md/, "an edited vault note is not re-read");
     noSecretFiles(vault, "the vault");
+    fs.rmSync(hand);
+    sync();
+    assert.equal(await query("heron rehearsal"), "No matches.", "a deleted vault note is still found");
     fs.cpSync(vault, path.join(evidence, "vault"), { recursive: true });
     return "notes have their text, user edits and deletions survive, vault notes are searchable";
   },

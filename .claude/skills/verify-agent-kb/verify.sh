@@ -13,7 +13,7 @@ refuse() {
 
 [ "$(uname)" = Darwin ] || refuse "macOS only: the sandbox guard is sandbox-exec"
 [ -x /usr/bin/sandbox-exec ] || refuse "/usr/bin/sandbox-exec is missing"
-/usr/bin/python3 -c 'import ctypes' 2>/dev/null || refuse "/usr/bin/python3 is missing (xcode-select --install)"
+/usr/bin/python3 -I -c 'import ctypes' 2>/dev/null || refuse "/usr/bin/python3 is missing (xcode-select --install)"
 
 skill=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$skill/../../.." && pwd -P)
@@ -27,10 +27,10 @@ tmp=$(cd "$tmp" && pwd -P)
 run_id=${tmp##*/}
 evidence=/tmp/agent-kb-verify-evidence/$run_id
 
-# PIDs under this run's sandbox, whatever their arguments, folder or environment: only they may write in
-# $tmp and nowhere else in /private/tmp, so every one listed is provably from this run.
+# PIDs under this run's sandbox, whatever their arguments, folder or environment: only its profile lets a
+# process write in $tmp yet not $tmp/nowrite, so every one listed is provably from this run.
 leftovers() {
-  /usr/bin/python3 - "$tmp" <<'PY'
+  /usr/bin/python3 -I - "$tmp" <<'PY'
 import ctypes, subprocess, sys
 check = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
 check.restype = ctypes.c_int
@@ -38,26 +38,32 @@ check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]  # the path is th
 def writable(pid, path):  # both paths must exist
     return check(pid, b"file-write-data", 0x40000001, ctypes.c_char_p(path.encode())) == 0
 for pid in map(int, subprocess.check_output(["/bin/ps", "-axo", "pid="]).split()):
-    if writable(pid, sys.argv[1]) and not writable(pid, "/private/tmp"):
+    if writable(pid, sys.argv[1]) and not writable(pid, sys.argv[1] + "/nowrite"):
         print(pid)
 PY
 }
 
+tells="" # set once leftovers() is proven on this machine; until then nothing is listed or stopped
+probes=""
 cleanup() {
   code=$?
   trap - EXIT INT TERM
   local left="" try
-  for try in 1 2 3 4 5 6; do
+  [ -n "$probes" ] && kill -9 $probes 2>/dev/null
+  for try in ${tells:+1 2 3 4 5 6}; do
     left=$(leftovers)
     [ -z "$left" ] && break
     sleep 0.5
   done
   if [ -n "$left" ]; then
-    echo "FAIL processes: left running by this run, now stopped:"
+    echo "FAIL processes: left running by this run:"
     ps -o pid=,command= -p "$(echo $left | tr ' ' ,)"
-    kill $left 2>/dev/null
+    kill -9 $left 2>/dev/null
+    sleep 0.5
+    left=$(leftovers)
+    [ -z "$left" ] && echo "all of them are now stopped" || echo "FAIL still running: $(echo $left)"
     code=1
-  else
+  elif [ -n "$tells" ]; then
     echo "processes left from this run: none"
   fi
   mkdir -p "$evidence"
@@ -95,7 +101,8 @@ real() {
 }
 real_data="$HOME/Library/Application Support/agent-kb"
 # $tmp/link proves on every run that a deny given through a symlink works
-mkdir "$tmp/denied" && echo canary >"$tmp/denied/canary" && ln -s "$tmp/denied" "$tmp/link"
+mkdir "$tmp/denied" && ln -s "$tmp/denied" "$tmp/link"
+: >"$tmp/nowrite" # the one file in $tmp the run may not write: how leftovers() knows its own
 denied=("$tmp/link" "$real_data" "$HOME/.claude")
 for p in "${AGENT_KB_HOME:-}" "${AGENT_KB_VAULT:-}" "${CLAUDE_CONFIG_DIR:-}"; do
   [ -n "$p" ] && denied+=("$p")
@@ -106,6 +113,7 @@ done
   echo '(deny network*)'
   echo '(deny file-write*)'
   echo "(allow file-write* (subpath \"$tmp\") (literal \"/dev/null\") (literal \"/dev/tty\"))"
+  echo "(deny file-write* (literal \"$tmp/nowrite\"))"
   echo "(deny file-read* (subpath \"$(real "$HOME")\"))"
   # node_modules may be a link to a folder shared between checkouts
   echo "(allow file-read* (subpath \"$repo\") (subpath \"$node_prefix\") (subpath \"$(real "$repo/node_modules")\"))"
@@ -139,7 +147,6 @@ check_guard() {
     refuse "guard allowed a write outside the temp folder"
   fi
   guard /usr/bin/touch "$tmp/inside" 2>/dev/null || refuse "guard blocked a write inside the temp folder"
-  guard /bin/cat "$tmp/link/canary" >/dev/null 2>&1 && refuse "guard allowed a denied read"
   guard /bin/ls "$HOME/" >/dev/null 2>&1 && refuse "guard allowed listing the home folder"
   for p in "${denied[@]}"; do check_denied "$p"; done
   [ -d "$real_data" ] && echo "guard: listing the real data dir is denied"
@@ -148,13 +155,17 @@ check_guard() {
   # the leftover check must see a detached process of this sandbox, and no other
   (cd / && exec /usr/bin/sandbox-exec -f "$tmp/guard.sb" /bin/sleep 20) &
   a=$!
+  probes=$a
   /bin/sleep 20 &
   b=$!
+  probes="$a $b"
   sleep 1
   found=$(leftovers)
   kill "$a" "$b" 2>/dev/null
   wait "$a" "$b" 2>/dev/null
+  probes=""
   [ "$found" = "$a" ] || refuse "cannot tell this run's processes apart (found: ${found:-none})"
+  tells=1
 }
 
 # Runs the drive against the code in $1, in its own empty home, data and vault under $tmp/$2.
