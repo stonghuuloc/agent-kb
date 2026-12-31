@@ -1,11 +1,12 @@
 # Resume and fork
 
-Find a past session by topic and get the command that continues it.
+Find a past session by topic and continue it.
 
 ## Sub-features
 
-- `kb_resume` / `agent-kb resume` give the resume command.
-- `kb_fork` with `to: claude` writes a handoff file and gives a start command.
+- `kb_resume` / `agent-kb resume`.
+- `kb_fork` / `agent-kb fork`.
+- A deleted transcript is no longer resumable.
 
 ## How to get to it (user POV)
 
@@ -13,11 +14,13 @@ Find a past session by topic and get the command that continues it.
 
 ## Driving it with verify.sh
 
-Preconditions: `capture-search` indexed the transcript.
+Preconditions: `capture-search` indexed the transcripts.
 
-- **Resume.** MCP and CLI both give `cd /work/app && claude --resume s1`.
-- **Fork.** The start command reads a `handoff.md` under the run's `TMPDIR` that mentions the topic.
+- **Run it.** The printed command is run in `sh` with a stand-in `claude`, which reports its folder, config folder and
+  arguments. Checked for a folder with a space, and one with a quote under the second config folder.
+- **Fork.** The start command hands the new session the prompts of the old one.
+- **Delete.** Remove a transcript, `sweep`: no resume command, notes still searchable.
 
 ## Gotchas
 
-- Nothing is run: the commands are only checked as text. No `claude` process starts.
+- The real `claude` never starts, so what it does with the command is not proven.

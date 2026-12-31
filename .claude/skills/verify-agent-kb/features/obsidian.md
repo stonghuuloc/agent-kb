@@ -1,11 +1,11 @@
 # Obsidian sync
 
-Sessions are written into a vault as notes, and the user's own vault notes become searchable.
+Sessions are written into a vault, and your own vault notes become searchable.
 
 ## Sub-features
 
-- Notes out: `<vault>/agent-kb/sessions/`.
-- Notes in: hand-written Markdown in the vault.
+- Notes out: `<vault>/agent-kb/sessions/`, daily notes.
+- Notes in: your Markdown in the vault.
 
 ## How to get to it (user POV)
 
@@ -13,12 +13,14 @@ Sessions are written into a vault as notes, and the user's own vault notes becom
 
 ## Driving it with verify.sh
 
-Preconditions: `capture-search` indexed the transcript; the run's own empty vault.
+Preconditions: `capture-search` indexed the transcripts; the run's own empty vault.
 
-- **Sync.** Add `pelican.md`, run `obsidian sync`: it prints `in: 1 indexed` and writes one zebrafish session note.
-- **Find.** `kb_query "pelican cutover"` returns the vault note.
-- **Redaction.** No file in the vault holds the raw token.
+- **Out.** Session notes have the prompts in their body; a daily note links them.
+- **In.** A hand-written note is found and readable, also after you edit it; agent-kb's own notes are not indexed back.
+- **Yours stays.** Edit a note and delete another, sync again: the edit survives, the deleted note stays deleted, an
+  untouched note is updated.
+- **Redaction.** No file in the vault holds a raw secret.
 
 ## Gotchas
 
-- `AGENT_KB_VAULT` is set for that one command only; the other features run without a vault.
+- The second sync must have something new to write, or "edit survives" proves nothing.

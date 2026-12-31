@@ -13,6 +13,7 @@ refuse() {
 
 [ "$(uname)" = Darwin ] || refuse "macOS only: the sandbox guard is sandbox-exec"
 [ -x /usr/bin/sandbox-exec ] || refuse "/usr/bin/sandbox-exec is missing"
+/usr/bin/python3 -c 'import ctypes' 2>/dev/null || refuse "/usr/bin/python3 is missing (xcode-select --install)"
 
 skill=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$skill/../../.." && pwd -P)
@@ -26,11 +27,35 @@ tmp=$(cd "$tmp" && pwd -P)
 run_id=${tmp##*/}
 evidence=/tmp/agent-kb-verify-evidence/$run_id
 
+# PIDs under this run's sandbox, whatever their arguments, folder or environment: only they may write in
+# $tmp and nowhere else in /private/tmp, so every one listed is provably from this run.
+leftovers() {
+  /usr/bin/python3 - "$tmp" <<'PY'
+import ctypes, subprocess, sys
+check = ctypes.CDLL("/usr/lib/libsandbox.1.dylib").sandbox_check
+check.restype = ctypes.c_int
+check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]  # the path is the variadic argument
+def writable(pid, path):  # both paths must exist
+    return check(pid, b"file-write-data", 0x40000001, ctypes.c_char_p(path.encode())) == 0
+for pid in map(int, subprocess.check_output(["/bin/ps", "-axo", "pid="]).split()):
+    if writable(pid, sys.argv[1]) and not writable(pid, "/private/tmp"):
+        print(pid)
+PY
+}
+
 cleanup() {
   code=$?
   trap - EXIT INT TERM
-  if pgrep -f "$run_id" >/dev/null; then
-    echo "FAIL processes: still running: $(pgrep -f "$run_id" | tr '\n' ' ')"
+  local left="" try
+  for try in 1 2 3 4 5 6; do
+    left=$(leftovers)
+    [ -z "$left" ] && break
+    sleep 0.5
+  done
+  if [ -n "$left" ]; then
+    echo "FAIL processes: left running by this run, now stopped:"
+    ps -o pid=,command= -p "$(echo $left | tr ' ' ,)"
+    kill $left 2>/dev/null
     code=1
   else
     echo "processes left from this run: none"
@@ -58,43 +83,78 @@ trap 'exit 130' INT TERM
 
 # --- guard: writes only under $tmp, no network, no reads of the home folder beyond this repo and node
 node_prefix=$("$node_bin" -p 'require("path").resolve(process.execPath, "../..")')
+# the sandbox matches real paths, so a rule written through a symlink would do nothing
+real() {
+  "$node_bin" -e '
+    const fs = require("fs"), path = require("path");
+    let p = path.resolve(process.argv[1]);
+    const rest = [];
+    while (!fs.existsSync(p) && p !== path.dirname(p)) { rest.unshift(path.basename(p)); p = path.dirname(p); }
+    console.log(path.join(fs.realpathSync(p), ...rest));
+  ' "$1"
+}
 real_data="$HOME/Library/Application Support/agent-kb"
-mkdir "$tmp/denied" && echo canary >"$tmp/denied/canary"
+# $tmp/link proves on every run that a deny given through a symlink works
+mkdir "$tmp/denied" && echo canary >"$tmp/denied/canary" && ln -s "$tmp/denied" "$tmp/link"
+denied=("$tmp/link" "$real_data" "$HOME/.claude")
+for p in "${AGENT_KB_HOME:-}" "${AGENT_KB_VAULT:-}" "${CLAUDE_CONFIG_DIR:-}"; do
+  [ -n "$p" ] && denied+=("$p")
+done
 {
   echo '(version 1)'
   echo '(allow default)'
   echo '(deny network*)'
   echo '(deny file-write*)'
   echo "(allow file-write* (subpath \"$tmp\") (literal \"/dev/null\") (literal \"/dev/tty\"))"
-  echo "(deny file-read* (subpath \"$HOME\"))"
-  echo "(allow file-read* (subpath \"$repo\") (subpath \"$node_prefix\"))"
+  echo "(deny file-read* (subpath \"$(real "$HOME")\"))"
+  # node_modules may be a link to a folder shared between checkouts
+  echo "(allow file-read* (subpath \"$repo\") (subpath \"$node_prefix\") (subpath \"$(real "$repo/node_modules")\"))"
   echo '(allow file-read-metadata)'
   # later rules win: these stay unreadable even if the repo or node sits above them
-  for p in "$tmp/denied" "$real_data" "$HOME/.claude" "${AGENT_KB_HOME:-}" "${AGENT_KB_VAULT:-}" "${CLAUDE_CONFIG_DIR:-}"; do
-    [ -n "$p" ] && echo "(deny file-read* (subpath \"$p\"))"
+  for p in "${denied[@]}"; do
+    echo "(deny file-read* (subpath \"$(real "$p")\"))"
   done
 } >"$tmp/guard.sb"
 guard() { /usr/bin/sandbox-exec -f "$tmp/guard.sb" "$@"; }
 
+# Reading $1, through whatever path it was given, must be refused by the sandbox.
+check_denied() {
+  local out
+  if [ -d "$1" ]; then
+    out=$(guard /bin/ls "$1/" 2>&1) && refuse "guard allowed listing $1"
+  elif [ -e "$1" ]; then
+    out=$(guard /bin/cat "$1" 2>&1) && refuse "guard allowed reading $1"
+  else
+    return 0
+  fi
+  case "$out" in *"Operation not permitted"*) ;; *) refuse "unexpected result reading $1" ;; esac
+}
+
 # Fails closed: nothing of agent-kb starts unless every probe behaves.
 check_guard() {
-  local outside="/tmp/verify-agent-kb-probe.$run_id" out
+  local outside="/tmp/verify-agent-kb-probe.$run_id" p a b found
   guard /usr/bin/true || refuse "the sandbox does not start (already inside another sandbox?)"
   if guard /usr/bin/touch "$outside" 2>/dev/null; then
     rm -f "$outside"
     refuse "guard allowed a write outside the temp folder"
   fi
   guard /usr/bin/touch "$tmp/inside" 2>/dev/null || refuse "guard blocked a write inside the temp folder"
-  guard /bin/cat "$tmp/denied/canary" >/dev/null 2>&1 && refuse "guard allowed a denied read"
-  guard /bin/ls "$HOME" >/dev/null 2>&1 && refuse "guard allowed listing the home folder"
-  if [ -d "$real_data" ]; then
-    out=$(guard /bin/ls "$real_data" 2>&1) && refuse "guard allowed listing the real data dir"
-    case "$out" in *"Operation not permitted"*) ;; *) refuse "unexpected result listing the real data dir" ;; esac
-    echo "guard: listing the real data dir is denied"
-  else
-    echo "guard: no real data dir on this machine (denied reads proven by the canary)"
-  fi
+  guard /bin/cat "$tmp/link/canary" >/dev/null 2>&1 && refuse "guard allowed a denied read"
+  guard /bin/ls "$HOME/" >/dev/null 2>&1 && refuse "guard allowed listing the home folder"
+  for p in "${denied[@]}"; do check_denied "$p"; done
+  [ -d "$real_data" ] && echo "guard: listing the real data dir is denied"
   echo "guard: write outside the temp folder is denied"
+
+  # the leftover check must see a detached process of this sandbox, and no other
+  (cd / && exec /usr/bin/sandbox-exec -f "$tmp/guard.sb" /bin/sleep 20) &
+  a=$!
+  /bin/sleep 20 &
+  b=$!
+  sleep 1
+  found=$(leftovers)
+  kill "$a" "$b" 2>/dev/null
+  wait "$a" "$b" 2>/dev/null
+  [ "$found" = "$a" ] || refuse "cannot tell this run's processes apart (found: ${found:-none})"
 }
 
 # Runs the drive against the code in $1, in its own empty home, data and vault under $tmp/$2.
@@ -107,22 +167,20 @@ drive() {
     "$node_bin" --disable-warning=ExperimentalWarning "$skill/drive.mjs" "$src" "$root" 2>&1 | tee "$root/evidence/drive.log"
 }
 
-# A copy of the code under test with one function broken; fails unless exactly one line matched.
+# A copy of the code under test; with a file, one piece of it is broken (the text must occur exactly once).
 mutant() {
-  local dir=$tmp/src-$1 file=$2 signature=$3 body=$4
+  local dir=$tmp/src-$1 file=$2 from=$3 to=$4 f
   mkdir -p "$dir"
-  [ -e "$dir/src" ] || cp -R "$repo/src" "$repo/bin" "$repo/package.json" "$dir/"
-  ln -sfn "$repo/node_modules" "$dir/node_modules"
+  for f in src bin hooks package.json package-lock.json .mcp.json; do cp -R "$repo/$f" "$dir/"; done
+  ln -s "$repo/node_modules" "$dir/node_modules"
   [ -n "$file" ] || return 0
   "$node_bin" -e '
     const fs = require("fs");
-    const [file, signature, body] = process.argv.slice(1);
-    const re = new RegExp("^export function " + signature + "\\(.*\\) \\{$", "gm");
-    const text = fs.readFileSync(file, "utf8");
-    const n = (text.match(re) || []).length;
-    if (n !== 1) { console.error(`mutation ${signature}: ${n} matches, need exactly 1`); process.exit(1); }
-    fs.writeFileSync(file, text.replace(re, (line) => line + "\n  " + body));
-  ' "$dir/$file" "$signature" "$body"
+    const [file, from, to] = process.argv.slice(1);
+    const parts = fs.readFileSync(file, "utf8").split(from);
+    if (parts.length !== 2) { console.error(`mutation of ${file}: ${parts.length - 1} matches, need exactly 1`); process.exit(1); }
+    fs.writeFileSync(file, parts.join(to.split("\\n").join("\n")));
+  ' "$dir/$file" "$from" "$to"
 }
 
 check_guard
@@ -140,8 +198,9 @@ else
   mutant control "" "" "" || exit 1
   echo "== control: unbroken copy, must pass"
   drive "$tmp/src-control" control || result=1
-  while read -r name file signature expect body; do
-    mutant "$name" "$file" "$signature" "$body" || exit 1
+  # one broken copy per kind of check: secrets, search, plugin wiring, a second run over the same data
+  while IFS='|' read -r name file expect from to; do
+    mutant "$name" "$file" "$from" "$to" || exit 1
     echo "== mutant $name: must fail at $expect"
     drive "$tmp/src-$name" "$name"
     code=$?
@@ -152,8 +211,10 @@ else
       result=1
     fi
   done <<'EOF'
-redact src/redact.js redact save-redact return { text, hits: {} };
-search src/search.js search capture-search return [];
+redact|src/redact.js|save-redact|export function redact(text) {|export function redact(text) {\n  return { text, hits: {} };
+search|src/search.js|capture-search|export function search(db, raw, opts = {}, now = Date.now()) {|export function search(db, raw, opts = {}, now = Date.now()) {\n  return [];
+hooks|hooks/run.sh|recall-hooks|mode=${1:-}|exit 0\nmode=${1:-}
+reindex|src/backfill.js|capture-search|cur.size === st.size && cur.mtime_ms === mtime && !renamed|!renamed
 EOF
 fi
 

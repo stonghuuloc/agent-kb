@@ -1,12 +1,12 @@
 # Capture and search
 
-A session transcript on disk is indexed, then found by an agent or in the terminal.
+A session on disk is indexed, then found by an agent or in the terminal.
 
 ## Sub-features
 
-- `backfill` indexes transcripts.
-- `kb_query` / `kb_get` search and read over MCP.
-- `agent-kb search` searches in the terminal.
+- `backfill` indexes new and grown transcripts.
+- `kb_query` / `kb_get`, `agent-kb search` / `get`.
+- `agent-kb index` for your own rules files.
 
 ## How to get to it (user POV)
 
@@ -14,14 +14,14 @@ A session transcript on disk is indexed, then found by an agent or in the termin
 
 ## Driving it with verify.sh
 
-Preconditions: empty data dir, one transcript.
+Preconditions: empty data dir, the baseline transcripts.
 
-- **Index.** CLI `backfill` prints `1 indexed, … 0 failed`; `kb.sqlite` appears in the isolated data dir.
-- **Connect.** MCP `tools/list` returns the 6 `kb_*` tools.
-- **Find.** `kb_query zebrafish` shows the session; `kb_query platypus` answers `No matches.`
-- **Read.** `kb_get <path>` returns the prompt text; CLI `search zebrafish` finds it too.
+- **Index.** `backfill` indexes 4; `kb.sqlite` is in the isolated data dir; `tools/list` has the 6 `kb_*` tools.
+- **Find and not find.** Each query returns its own session only; two words from different sessions find nothing;
+  `limit` is honoured; a missing document is an error.
+- **Grow.** Append a prompt, `backfill` again, the new words are found.
+- **Own files.** `index` makes `~/.claude/CLAUDE.md` searchable.
 
 ## Gotchas
 
 - A new or removed tool changes `TOOLS` in `drive.mjs` (and `manifest.json`).
-- The background sweeper is off, so nothing is indexed without `backfill`.

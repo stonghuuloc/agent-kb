@@ -9,7 +9,12 @@ The user-facing behaviour `verify.sh` proves. Read the file for the feature your
 | `resume-fork` | [resume-fork.md](resume-fork.md) | a past session can be continued |
 | `recall-hooks` | [recall-hooks.md](recall-hooks.md) | a new session is told what happened before |
 | `obsidian` | [obsidian.md](obsidian.md) | notes go to the vault and vault notes come back |
+| `graph` | [graph.md](graph.md) | tickets link sessions together |
+| `background` | [background.md](background.md) | sessions are picked up and summarized without being asked |
 
-Baseline: `drive.mjs` writes one transcript (`s1`, folder `/work/app`, topic "zebrafish login flake", one fake GitHub
-token built at run time) into the empty `HOME`. Features run in the order above and share that run's database, so
-`capture-search` indexes for all of them.
+Baseline: `drive.mjs` writes four transcripts into the empty `HOME`: `s1` in `work/my app` ("zebrafish", six kinds of
+fake secret built at run time), `s2` and `s4` in `work/other` ("walrus", "manatee"), `s3` in `work/it's tools` under a
+second Claude config folder ("axolotl"). The folder names need shell quoting on purpose. Features run in the order above
+and share that run's database, so `capture-search` indexes for all of them.
+
+After every feature, its whole output is searched for the fake secrets.

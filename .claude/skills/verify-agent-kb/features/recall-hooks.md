@@ -1,25 +1,25 @@
 # Recall hooks
 
-A new Claude Code session is given recent sessions for its folder, and a prompt is given matching notes.
+A new Claude Code session, and each prompt, is given matching memory.
 
 ## Sub-features
 
-- `hook session-start`: recent sessions of the folder.
-- `hook user-prompt`: notes matching the prompt, own project only.
+- `SessionStart`: recent sessions of the folder, and a one-time setup hint.
+- `UserPromptSubmit`: notes matching the prompt.
 
 ## How to get to it (user POV)
 
-- Automatic, through the plugin's hooks, on session start and on each prompt.
+- Automatic, through the plugin's hooks.
 
 ## Driving it with verify.sh
 
-Preconditions: `capture-search` indexed the transcript.
+Preconditions: `capture-search` indexed the transcripts.
 
-- **Session start.** `hook session-start` with `{"cwd":"/work/app"}` on stdin lists the session.
-- **Prompt.** `hook user-prompt` in `/work/app` returns it; the same prompt in `/work/other` returns nothing.
+- **Run as declared.** Each command comes from `hooks/hooks.json` and runs through `hooks/run.sh`, within its timeout.
+- **Right memory.** The folder's own sessions, not other folders'; a relevant prompt gets the note.
+- **Nothing else.** No memory for an unrelated prompt, another project, the two `off` switches, bad input, or no database
+  (which a hook must not create).
 
 ## Gotchas
 
 - Hooks always exit 0, so only the output proves anything.
-- `hooks/run.sh` does nothing without `node_modules/.agent-kb-ok`; the drive calls `bin/agent-kb.js hook` instead, so
-  a change to `run.sh` or `hooks.json` is not covered.
