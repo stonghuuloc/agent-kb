@@ -261,7 +261,7 @@ const features = {
   async "recall-hooks"() {
     const first = hook("SessionStart", { cwd: APP });
     assert.match(first, /zebrafish/);
-    assert.doesNotMatch(first, /walrus|axolotl/, "session start lists another folder's sessions");
+    assert.doesNotMatch(first, /walrus|axolotl|quetzal|lorem/, "session start lists another folder's sessions");
     assert.match(first, /agent-kb-setup/, "no setup hint on the first session");
     const again = hook("SessionStart", { cwd: APP });
     assert.match(again, /zebrafish/);
